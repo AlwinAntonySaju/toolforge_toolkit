@@ -19,20 +19,34 @@ from routes.deploy import deploy_bp
 from routes.tools import tools_bp
 
 # ── Database configuration ─────────────────────────────────────────────
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_DEFAULT_SQLITE_PATH = os.environ.get(
+    "DEPLOYR_DB_PATH",
+    os.path.join(_BASE_DIR, "instance", "deployr.db"),
+)
+os.makedirs(os.path.dirname(os.path.abspath(_DEFAULT_SQLITE_PATH)), exist_ok=True)
+_DEFAULT_SQLITE_URI = f"sqlite:///{os.path.abspath(_DEFAULT_SQLITE_PATH)}"
+
 _DB_USER = os.environ.get("DEPLOYR_DB_USER", "")
 _DB_PASS = os.environ.get("DEPLOYR_DB_PASS", "")
 _DB_HOST = os.environ.get("DEPLOYR_DB_HOST", "127.0.0.1")
 _DB_PORT = os.environ.get("DEPLOYR_DB_PORT", "3306")
 _DB_NAME = os.environ.get("DEPLOYR_DB_NAME", "deployr")
 
+if os.environ.get("DEPLOYR_DB_URI"):
+    _SQLALCHEMY_URI = os.environ["DEPLOYR_DB_URI"]
+elif _DB_USER:
+    _SQLALCHEMY_URI = (
+        f"mysql+pymysql://{_DB_USER}:{_DB_PASS}@{_DB_HOST}:{_DB_PORT}/{_DB_NAME}"
+        "?charset=utf8mb4"
+    )
+else:
+    _SQLALCHEMY_URI = _DEFAULT_SQLITE_URI
+
 FRONTEND = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frontend")
 app = Flask(__name__, static_folder=FRONTEND, static_url_path="")
 
-# Flask-SQLAlchemy — MySQL via PyMySQL driver
-app.config["SQLALCHEMY_DATABASE_URI"] = (
-    f"mysql+pymysql://{_DB_USER}:{_DB_PASS}@{_DB_HOST}:{_DB_PORT}/{_DB_NAME}"
-    "?charset=utf8mb4"
-)
+app.config["SQLALCHEMY_DATABASE_URI"] = _SQLALCHEMY_URI
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
 # Bind extensions to the app

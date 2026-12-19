@@ -4,6 +4,7 @@ import urllib.request
 from flask import Blueprint, request, jsonify
 
 import db
+from services.components_service import detect_stack_from_github
 
 tools_bp = Blueprint("tools", __name__)
 DB_OK = True  # overridden to False only if init_db() fails at server startup
@@ -54,7 +55,9 @@ def inspect_tool_endpoint():
         return jsonify({"success": False, "message": "Missing 'url'."}), 400
     derived = db.derive_from_url(url)
     if derived.get("_host") == "github":
-        derived.update(_enrich_from_github(derived.get("_owner"), derived.get("_repo")))
+        owner, repo = derived.get("_owner"), derived.get("_repo")
+        derived.update(_enrich_from_github(owner, repo))
+        derived.update(detect_stack_from_github(owner, repo, derived.get("branch") or "main"))
     if DB_OK:
         derived["id"] = db.ensure_unique_id(derived.get("tool") or derived.get("id"))
     else:

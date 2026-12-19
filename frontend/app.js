@@ -15,14 +15,12 @@
 
   // ── State ──────────────────────────────────────────────
   const LS = {
-    apiBase: "deployr.apiBase",
     tools: "deployr.tools",
     theme: "deployr.theme",
   };
 
   const state = {
-    apiBase: localStorage.getItem(LS.apiBase) || "",
-    tools: loadTools(),
+    tools: [],
     activeTool: null,      // tool_name currently set in backend config
     filter: "all",
     search: "",
@@ -36,32 +34,24 @@
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
   // ── Persistence of per-tool edits ──────────────────────
-  function loadTools() {
-    const seed = (window.DEPLOYR_TOOLS || []).map((t) => ({ ...t }));
-    try {
-      const saved = JSON.parse(localStorage.getItem(LS.tools) || "{}");
-      seed.forEach((t) => {
-        if (saved[t.id]) Object.assign(t, saved[t.id]);
-      });
-    } catch (_) { /* ignore */ }
-    return seed;
-  }
   function persistTool(tool) {
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(LS.tools) || "{}"); } catch (_) { }
     saved[tool.id] = {
       tool: tool.tool, git_url: tool.git_url, branch: tool.branch,
+      runtime: tool.runtime || "python",
       entry_file: tool.entry_file, app_var_name: tool.app_var_name,
       python_version: tool.python_version,
+      component_type: tool.component_type || "continuous",
+      start_command: tool.start_command || "",
+      port: tool.port || 8000,
+      schedule: tool.schedule || "",
     };
     localStorage.setItem(LS.tools, JSON.stringify(saved));
   }
 
   // ── API layer ──────────────────────────────────────────
-  function apiUrl(path) {
-    const base = state.apiBase.replace(/\/$/, "");
-    return base + path;
-  }
+  function apiUrl(path) { return path; }
   async function api(path, { method = "GET", body } = {}) {
     const res = await fetch(apiUrl(path), {
       method,
@@ -102,22 +92,26 @@
     $(".api-pill__label", pill).textContent = label;
   }
 
-  // Catalogue comes from the backend DB; data.js is only an offline fallback.
+  // Catalogue comes from the backend DB.
   async function loadToolsFromApi() {
     if (!state.apiOnline) return;
     try {
       const data = await api("/api/tools");
-      if (Array.isArray(data.tools) && data.tools.length) {
-        let saved = {};
-        try { saved = JSON.parse(localStorage.getItem(LS.tools) || "{}"); } catch (_) { }
-        state.tools = data.tools.map((t) => (saved[t.id] ? { ...t, ...saved[t.id] } : t));
+      if (Array.isArray(data.tools)) {
+        state.tools = data.tools;
         renderTools();
       } else if (data.error) {
-        toast("warn", "Catalogue offline", "Showing bundled fallback list.");
+        toast("warn", "Catalogue unavailable", data.error);
       }
     } catch (e) {
       console.warn("tools load failed", e);
     }
+  }
+
+  function updateSetupBanner(cfg) {
+    const configured = Boolean((cfg?.username || "").trim() && (cfg?.ssh_key || "").trim());
+    const banner = $("#setupBanner");
+    if (banner) banner.hidden = configured;
   }
 
   async function loadBackendConfig() {
@@ -127,7 +121,12 @@
       $("#cfgUsername").value = cfg.username || "";
       $("#cfgSshKey").value = cfg.ssh_key || "";
       $("#cfgBastion").value = cfg.bastion_host || "login.toolforge.org";
+      $("#cfgGithubToken").value = "";
+      $("#cfgGithubToken").placeholder = cfg.has_github_token
+        ? `Saved (${cfg.github_token_masked || "••••"}) — paste to replace`
+        : "ghp_... (paste to set)";
       state.activeTool = cfg.tool_name || null;
+      updateSetupBanner(cfg);
       renderTools();
       if (state.activeTool) refreshStatusByName(state.activeTool);
     } catch (e) {
@@ -161,7 +160,10 @@
     if (!state.apiOnline) { if (!silent) toast("error", "API offline", "Set the backend URL in Settings."); return; }
     try {
       await ensureActive(tool);
-      const data = await api("/api/webservice/status");
+      const data = await api("/api/webservice/status", {
+        method: "POST",
+        body: { tool_name: tool.tool },
+      });
       // Use the clean mapped status from the components API when available,
       // fall back to string-matching for legacy text responses.
       tool.status = KNOWN_STATUSES.has(data.status) ? data.status : parseStatus(data.status, data.success);
@@ -170,9 +172,36 @@
         appendLog(`webservice status → ${tool.status}${data.raw_state ? ` (${data.raw_state})` : ""}`, "info");
         if (data.detail) appendLog(data.detail, "remote");
       }
+      return data;
     } catch (e) {
       if (!silent) toast("error", "Status check failed", e.message);
+      return null;
     }
+  }
+
+  const _pollTimers = new Map();
+  function pollDeploymentStatus(tool) {
+    if (_pollTimers.has(tool.id)) clearInterval(_pollTimers.get(tool.id));
+    let attempts = 0;
+    const maxAttempts = 60; // ~5 minutes at 5s interval
+    const timer = setInterval(async () => {
+      attempts += 1;
+      const data = await refreshStatus(tool, true);
+      if (!data) {
+        if (attempts >= maxAttempts) { clearInterval(timer); _pollTimers.delete(tool.id); }
+        return;
+      }
+      if (tool.status !== "deploying" || attempts >= maxAttempts) {
+        clearInterval(timer);
+        _pollTimers.delete(tool.id);
+        if (tool.status === "running") {
+          toast("ok", "Deployed", `${tool.name} is live!`);
+        } else if (tool.status === "error") {
+          toast("error", "Deploy failed", data.detail || "Check the console for details.");
+        }
+      }
+    }, 5000);
+    _pollTimers.set(tool.id, timer);
   }
 
   // ── Deploy ─────────────────────────────────────────────
@@ -197,19 +226,33 @@
         method: "POST",
         body: {
           url: tool.git_url,
+          git_url: tool.git_url,
           tool_name: tool.tool,
+          branch: tool.branch || "main",
+          runtime: tool.runtime || "python",
           entry_file: tool.entry_file || "app.py",
           app_var_name: tool.app_var_name || "app",
           python_version: tool.python_version || "python3.11",
+          component_type: tool.component_type || "continuous",
+          start_command: tool.start_command || "",
+          port: Number(tool.port) || 8000,
+          schedule: tool.schedule || "",
         },
       });
       state.activeTool = tool.tool;
+      const prBtn = $("#serverPrBtn");
+      prBtn.hidden = !(data.needs_server_pr || data.needs_gunicorn_pr);
+      if (!prBtn.hidden) {
+        const pkg = data.server_package || "gunicorn";
+        prBtn.textContent = `Add ${pkg.charAt(0).toUpperCase() + pkg.slice(1)} PR`;
+      }
       await streamLogs(data.logs || []);
       if (data.success) {
-        tool.status = "running";
+        tool.status = data.status === "pending" || data.status === "running" ? "deploying" : "running";
         tool.lastDeploy = new Date().toISOString();
-        toast("ok", "Deployed", `${tool.name} is live${data.url ? "" : ""}.`);
+        toast("ok", "Deployment started", `${tool.name} build triggered on Toolforge.`);
         if (data.url) appendLog(`★ ${data.url}`, "success");
+        if (tool.status === "deploying") pollDeploymentStatus(tool);
       } else {
         tool.status = "error";
         toast("error", "Deploy failed", "See the console for details.");
@@ -283,7 +326,13 @@
     const grid = $("#toolGrid");
     const list = filteredTools();
     grid.innerHTML = list.map((t, i) => cardHtml(t, i)).join("");
-    $("#emptyState").hidden = list.length > 0;
+    const emptyEl = $("#emptyState");
+    emptyEl.hidden = list.length > 0;
+    if (list.length === 0) {
+      emptyEl.textContent = state.tools.length === 0
+        ? 'No tools yet. Click "Add tool" to get started.'
+        : "No tools match your search.";
+    }
 
     // stats over ALL tools (not filtered) — animated count-up
     const count = (s) => state.tools.filter((t) => t.status === s).length;
@@ -366,14 +415,29 @@
     $$(".drawer__panel").forEach((p) => (p.hidden = p.dataset.panel !== tab));
   }
 
+  function togglePythonFields(runtime, containerSel) {
+    const el = $(containerSel);
+    if (el) el.hidden = (runtime || "python") !== "python";
+  }
+
   function fillConfigForm(tool) {
     const f = $("#configForm");
     f.tool.value = tool.tool || "";
     f.git_url.value = tool.git_url || "";
+    f.runtime.value = tool.runtime || "python";
     f.entry_file.value = tool.entry_file || "";
     f.app_var_name.value = tool.app_var_name || "";
     f.python_version.value = tool.python_version || "python3.11";
     f.branch.value = tool.branch || "";
+    f.component_type.value = tool.component_type || "continuous";
+    f.port.value = tool.port || 8000;
+    f.start_command.value = tool.start_command || "";
+    f.schedule.value = tool.schedule || "";
+    togglePythonFields(f.runtime.value, "#pythonFields");
+    $("#scheduleField").hidden = f.component_type.value !== "scheduled";
+    $("#yamlPreview").hidden = true;
+    $("#yamlPreview").textContent = "";
+    $("#serverPrBtn").hidden = true;
   }
 
   // ── Console ────────────────────────────────────────────
@@ -422,7 +486,8 @@
 
   // ── Settings modal ─────────────────────────────────────
   function openSettings() {
-    $("#apiBaseInput").value = state.apiBase;
+    $("#pubKeyBox").hidden = true;
+    $("#cfgPubKey").value = "";
     $("#settingsOverlay").hidden = false;
     $("#settingsModal").hidden = false;
   }
@@ -431,22 +496,30 @@
     $("#settingsModal").hidden = true;
   }
   async function saveSettings() {
-    state.apiBase = $("#apiBaseInput").value.trim();
-    localStorage.setItem(LS.apiBase, state.apiBase);
     const online = await pingApi();
     if (online) {
+      const payload = {
+        username: $("#cfgUsername").value.trim(),
+        ssh_key: $("#cfgSshKey").value.trim(),
+        bastion_host: $("#cfgBastion").value.trim() || "login.toolforge.org",
+      };
+      const ghToken = $("#cfgGithubToken").value.trim();
+      if (ghToken) payload.github_token = ghToken;
       try {
-        await api("/api/config", {
-          method: "POST",
-          body: {
-            username: $("#cfgUsername").value.trim(),
-            ssh_key: $("#cfgSshKey").value.trim(),
-            bastion_host: $("#cfgBastion").value.trim() || "login.toolforge.org",
-          },
-        });
-        toast("ok", "Settings saved", "Connection details stored on the backend.");
+        const res = await api("/api/config", { method: "POST", body: payload });
+        if (!res.success) {
+          toast("error", "Invalid configuration", res.message || "Could not save settings.");
+          return;
+        }
+        if (res.config?.has_github_token) {
+          $("#cfgGithubToken").value = "";
+          $("#cfgGithubToken").placeholder = `Saved (${res.config.github_token_masked || "••••"}) — paste to replace`;
+        }
+        updateSetupBanner(res.config || payload);
+        toast("ok", "Settings saved", "Connection details stored locally.");
       } catch (e) {
         toast("error", "Save failed", e.message);
+        return;
       }
     } else {
       toast("warn", "Saved locally", "Backend not reachable at that URL yet.");
@@ -501,11 +574,15 @@
       $("#addName").value = t.name || "";
       $("#addTool").value = t.tool || "";
       $("#addBranch").value = t.branch || "main";
+      $("#addRuntime").value = t.runtime || "python";
       $("#addPy").value = t.python_version || "python3.11";
       $("#addEntry").value = t.entry_file || "app.py";
       $("#addAppVar").value = t.app_var_name || "app";
+      $("#addStartCmd").value = t.start_command || "";
+      $("#addPort").value = t.port || 8000;
       $("#addLang").value = t.language || "";
       $("#addDesc").value = t.description || "";
+      togglePythonFields($("#addRuntime").value, "#addPythonFields");
       $("#addDetails").hidden = false;
       $("#addSave").disabled = false;
       toast("ok", "Repo inspected", `${t.repo} — review and add.`);
@@ -526,9 +603,12 @@
       name: $("#addName").value.trim() || tool,
       tool,
       branch: $("#addBranch").value.trim() || "main",
+      runtime: $("#addRuntime").value || "python",
       python_version: $("#addPy").value,
       entry_file: $("#addEntry").value.trim() || "app.py",
       app_var_name: $("#addAppVar").value.trim() || "app",
+      start_command: $("#addStartCmd").value.trim(),
+      port: Number($("#addPort").value) || 8000,
       language: $("#addLang").value.trim(),
       description: $("#addDesc").value.trim(),
       url: `https://${tool}.toolforge.org/`,
@@ -594,15 +674,59 @@
   function wire() {
     $("#themeToggle").addEventListener("click", toggleTheme);
     $("#settingsBtn").addEventListener("click", openSettings);
+    $("#setupBannerBtn") && $("#setupBannerBtn").addEventListener("click", openSettings);
     $("#settingsClose").addEventListener("click", closeSettings);
     $("#settingsOverlay").addEventListener("click", closeSettings);
     $("#saveSettingsBtn").addEventListener("click", saveSettings);
+    $("#genSshKeyBtn").addEventListener("click", async () => {
+      if (!(await pingApi())) { toast("error", "API offline", "Backend not reachable."); return; }
+      const btn = $("#genSshKeyBtn");
+      btn.disabled = true; const prev = btn.textContent; btn.textContent = "Generating…";
+      try {
+        const data = await api("/api/config/generate-ssh-key", {
+          method: "POST",
+          body: { ssh_key: $("#cfgSshKey").value.trim() },
+        });
+        if (!data.success) throw new Error(data.message || "Key generation failed");
+        $("#cfgSshKey").value = data.ssh_key;
+        $("#cfgPubKey").value = data.public_key;
+        $("#pubKeyBox").hidden = false;
+        updateSetupBanner(data.config || { username: $("#cfgUsername").value.trim(), ssh_key: data.ssh_key });
+        toast(
+          "ok",
+          data.already_exists ? "Existing key loaded" : "SSH key pair generated",
+          "Copy the public key below and add it to Wikitech."
+        );
+      } catch (e) {
+        toast("error", "Key generation failed", e.message);
+      } finally {
+        btn.disabled = false; btn.textContent = prev;
+      }
+    });
+    $("#copyPubKeyBtn").addEventListener("click", async () => {
+      const pub = $("#cfgPubKey").value;
+      if (!pub) return;
+      try {
+        await navigator.clipboard.writeText(pub);
+        toast("ok", "Copied", "Public key copied to clipboard.");
+      } catch (_) {
+        $("#cfgPubKey").select();
+        toast("info", "Select & copy", "Press Ctrl+C to copy the public key.");
+      }
+    });
     $("#testConnBtn").addEventListener("click", async () => {
       if (!(await pingApi())) { toast("error", "API offline", "Backend not reachable."); return; }
       const btn = $("#testConnBtn");
       btn.disabled = true; const prev = btn.textContent; btn.textContent = "Testing…";
       try {
-        const data = await api("/api/test-connection", { method: "POST" });
+        const data = await api("/api/test-connection", {
+          method: "POST",
+          body: {
+            username: $("#cfgUsername").value.trim(),
+            ssh_key: $("#cfgSshKey").value.trim(),
+            bastion_host: $("#cfgBastion").value.trim() || "login.toolforge.org",
+          },
+        });
         toast(data.success ? "ok" : "error", data.success ? "Connection OK" : "Connection failed", data.message);
       } catch (e) { toast("error", "Connection failed", e.message); }
       finally { btn.disabled = false; btn.textContent = prev; }
@@ -637,17 +761,124 @@
       catch (e) { toast("error", "Failed", e.message); }
     });
 
-    $("#configForm").addEventListener("submit", (e) => {
+    $("#addRuntime").addEventListener("change", (e) => {
+      togglePythonFields(e.target.value, "#addPythonFields");
+    });
+
+    $("#configForm").runtime.addEventListener("change", (e) => {
+      togglePythonFields(e.target.value, "#pythonFields");
+    });
+
+    $("#configForm").component_type.addEventListener("change", (e) => {
+      $("#scheduleField").hidden = e.target.value !== "scheduled";
+    });
+
+    $("#previewYamlBtn").addEventListener("click", async () => {
+      if (!state.apiOnline) { toast("error", "API offline", "Backend not reachable."); return; }
+      const f = $("#configForm");
+      try {
+        const data = await api("/api/components/preview-yaml", {
+          method: "POST",
+          body: {
+            git_url: f.git_url.value.trim(),
+            branch: f.branch.value.trim() || "main",
+            runtime: f.runtime.value,
+            entry_file: f.entry_file.value.trim() || "app.py",
+            app_var_name: f.app_var_name.value.trim() || "app",
+            component_type: f.component_type.value,
+            port: Number(f.port.value) || 8000,
+            start_command: f.start_command.value.trim(),
+            schedule: f.schedule.value.trim(),
+          },
+        });
+        if (!data.success) throw new Error(data.message || "Preview failed");
+        const pre = $("#yamlPreview");
+        pre.textContent = data.yaml;
+        pre.hidden = false;
+      } catch (e) {
+        toast("error", "Preview failed", e.message);
+      }
+    });
+
+    $("#serverPrBtn").addEventListener("click", async () => {
+      const t = currentTool(); if (!t) return;
+      if (!state.apiOnline) { toast("error", "API offline", "Backend not reachable."); return; }
+      const btn = $("#serverPrBtn");
+      btn.disabled = true; const prev = btn.textContent; btn.textContent = "Creating PR…";
+      try {
+        const data = await api("/api/components/server-pr", {
+          method: "POST",
+          body: {
+            git_url: t.git_url,
+            runtime: t.runtime || "python",
+            entry_file: t.entry_file || "app.py",
+            app_var_name: t.app_var_name || "app",
+            port: Number(t.port) || 8000,
+            start_command: t.start_command || "",
+          },
+        });
+        if (!data.success) {
+          if (data.needs_github_token) {
+            toast("warn", "GitHub token required", "Add your GitHub token in Settings, then retry.");
+            openSettings();
+            setTimeout(() => $("#cfgGithubToken").focus(), 50);
+            return;
+          }
+          throw new Error(data.error || data.message || "PR creation failed");
+        }
+        if (data.pr_url) {
+          appendLog(`✔ Server PR created: ${data.pr_url}`, "success");
+          toast("ok", "PR created", data.pr_url);
+        } else {
+          toast("ok", "Already configured", data.message || "HTTP server package already present.");
+        }
+      } catch (e) {
+        toast("error", "PR failed", e.message);
+      } finally {
+        btn.disabled = false; btn.textContent = prev;
+      }
+    });
+
+    $("#configForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const t = currentTool(); if (!t) return;
       const f = e.target;
       t.tool = f.tool.value.trim();
       t.git_url = f.git_url.value.trim();
+      t.runtime = f.runtime.value;
       t.entry_file = f.entry_file.value.trim();
       t.app_var_name = f.app_var_name.value.trim();
       t.python_version = f.python_version.value;
       t.branch = f.branch.value.trim();
+      t.component_type = f.component_type.value;
+      t.port = Number(f.port.value) || 8000;
+      t.start_command = f.start_command.value.trim();
+      t.schedule = f.schedule.value.trim();
       persistTool(t);
+      if (state.apiOnline) {
+        try {
+          await api("/api/tools", {
+            method: "POST",
+            body: {
+              id: t.id,
+              name: t.name,
+              tool: t.tool,
+              git_url: t.git_url,
+              runtime: t.runtime,
+              entry_file: t.entry_file,
+              app_var_name: t.app_var_name,
+              python_version: t.python_version,
+              branch: t.branch,
+              component_type: t.component_type,
+              port: t.port,
+              start_command: t.start_command,
+              schedule: t.schedule,
+            },
+          });
+        } catch (err) {
+          console.warn("DB tool save failed", err);
+        }
+      }
       $("#drawerSub").textContent = `${t.repo} → tools.${t.tool}`;
       renderTools();
       toast("ok", "Configuration saved", `${t.name} updated.`);

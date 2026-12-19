@@ -35,6 +35,11 @@ class Tool(db.Model):
     last_deploy    = db.Column(db.DateTime,    nullable=True)
     sort_order     = db.Column(db.Integer,     default=0)
     owner          = db.Column(db.String(64),  default="")
+    runtime        = db.Column(db.String(32),  default="python")
+    component_type = db.Column(db.String(32),  default="continuous")
+    start_command  = db.Column(db.String(255), default="")
+    port           = db.Column(db.Integer,     default=8000)
+    schedule       = db.Column(db.String(64),  default="")
 
     def to_dict(self):
         """Return a JSON-serialisable dict (matches the existing API shape)."""
@@ -50,6 +55,11 @@ class Tool(db.Model):
             "entry_file":     self.entry_file,
             "app_var_name":   self.app_var_name,
             "python_version": self.python_version,
+            "runtime":        self.runtime or "python",
+            "component_type": self.component_type or "continuous",
+            "start_command":  self.start_command or "",
+            "port":           self.port if self.port is not None else 8000,
+            "schedule":       self.schedule or "",
             "language":       self.language,
             "description":    self.description,
             "url":            self.url,

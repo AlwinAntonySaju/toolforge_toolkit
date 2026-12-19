@@ -15,7 +15,8 @@ def get_ssh_cmd_base(config, tty=False):
     cmd.extend([
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "BatchMode=yes"
+        "-o", "BatchMode=yes",
+        "-o", "IdentitiesOnly=yes",
     ])
     
     username = config["username"]
@@ -36,13 +37,14 @@ def get_scp_cmd_base(config, local_path, remote_path, recursive=True):
     cmd.extend([
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "BatchMode=yes"
+        "-o", "BatchMode=yes",
+        "-o", "IdentitiesOnly=yes",
     ])
     
     cmd.extend([local_path, f"{config['username']}@{config['bastion_host']}:{remote_path}"])
     return cmd
 
-def run_ssh_command_capture(config, command, as_tool=False):
+def run_ssh_command_capture(config, command, as_tool=False, stdin_data=None, timeout=180):
     """
     Runs a command on the bastion host, optionally switching to the tool account.
     Returns (stdout, stderr, returncode).
@@ -60,7 +62,14 @@ def run_ssh_command_capture(config, command, as_tool=False):
     ssh_base.append(remote_cmd)
     
     try:
-        result = subprocess.run(ssh_base, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180)
+        result = subprocess.run(
+            ssh_base,
+            input=stdin_data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+        )
         return result.stdout, result.stderr, result.returncode
     except subprocess.TimeoutExpired as e:
         return "", f"SSH command timed out: {e}", -1

@@ -120,9 +120,18 @@
       </button>
     </section>
 
+    <!-- ───────── SSH Setup Banner ───────── -->
+    <section id="setupBanner" hidden style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;margin-bottom:16px;border:1px solid var(--border);border-radius:10px;background:var(--surface);">
+      <div>
+        <strong>SSH configuration required</strong>
+        <div style="font-size:13px;opacity:.8;">Add your Toolforge UNIX shell username and local SSH private key path to deploy to Toolforge.</div>
+      </div>
+      <button class="btn btn--primary btn--sm" id="setupBannerBtn">Configure SSH</button>
+    </section>
+
     <!-- ───────── Tool grid ───────── -->
     <section class="grid" id="toolGrid" aria-live="polite"></section>
-    <p class="empty" id="emptyState" hidden>No tools match your search.</p>
+    <p class="empty" id="emptyState" hidden>No tools yet. Click "Add tool" to get started.</p>
   </main>
 
   <!-- ───────── Drawer ───────── -->
@@ -163,6 +172,7 @@
         <button class="btn" data-control="start">Start</button>
         <button class="btn btn--destructive" data-control="stop">Stop</button>
         <button class="btn btn--quiet" id="refreshStatusBtn" title="Refresh live status">Refresh</button>
+        <button class="btn btn--quiet" id="serverPrBtn" hidden title="Open a GitHub PR adding the HTTP server package and Procfile">Add Server PR</button>
       </div>
       <div class="console" id="console">
         <div class="console__head">
@@ -180,7 +190,7 @@
       <form id="configForm" class="form">
         <label class="field">
           <span class="field__label">Tool account <small>tools.&lt;name&gt;</small></span>
-          <input name="tool" type="text" placeholder="picstalker" />
+          <input name="tool" type="text" placeholder="my-tool" />
         </label>
         <label class="field">
           <span class="field__label">Source URL <small>git repo or zip/tar archive</small></span>
@@ -188,31 +198,69 @@
         </label>
         <div class="field-row">
           <label class="field">
-            <span class="field__label">Entry file</span>
-            <input name="entry_file" type="text" placeholder="app.py" />
+            <span class="field__label">Runtime / Stack</span>
+            <select name="runtime">
+              <option value="python">Python (Flask / FastAPI / Django)</option>
+              <option value="node">Node.js (Express / Next.js)</option>
+              <option value="static-spa">Static SPA (React / Vite / Vue)</option>
+              <option value="go">Go</option>
+              <option value="php">PHP</option>
+              <option value="static">Static HTML</option>
+              <option value="procfile">Existing Procfile</option>
+              <option value="custom">Custom</option>
+            </select>
           </label>
           <label class="field">
-            <span class="field__label">App variable</span>
-            <input name="app_var_name" type="text" placeholder="app" />
+            <span class="field__label">Branch <small>git ref</small></span>
+            <input name="branch" type="text" placeholder="main" />
           </label>
         </div>
-        <div class="field-row">
+        <div id="pythonFields">
+          <div class="field-row">
+            <label class="field">
+              <span class="field__label">Entry file</span>
+              <input name="entry_file" type="text" placeholder="app.py" />
+            </label>
+            <label class="field">
+              <span class="field__label">App variable</span>
+              <input name="app_var_name" type="text" placeholder="app" />
+            </label>
+          </div>
           <label class="field">
-            <span class="field__label">Python image</span>
+            <span class="field__label">Python image <small>legacy fallback only</small></span>
             <select name="python_version">
               <option value="python3.11">python3.11</option>
               <option value="python3.9">python3.9</option>
               <option value="python3.7">python3.7</option>
             </select>
           </label>
+        </div>
+        <div class="field-row">
           <label class="field">
-            <span class="field__label">Branch <small>info</small></span>
-            <input name="branch" type="text" placeholder="main" />
+            <span class="field__label">Component type</span>
+            <select name="component_type">
+              <option value="continuous">Webservice (continuous)</option>
+              <option value="scheduled">Scheduled job (cron)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field__label">Port <small>webservice</small></span>
+            <input name="port" type="number" min="1" max="65535" placeholder="8000" />
           </label>
         </div>
+        <label class="field">
+          <span class="field__label">Start command <small>blank = gunicorn default</small></span>
+          <input name="start_command" type="text" placeholder="gunicorn --bind 0.0.0.0:8000 app:app" />
+        </label>
+        <label class="field" id="scheduleField" hidden>
+          <span class="field__label">Schedule <small>cron or @daily / @hourly</small></span>
+          <input name="schedule" type="text" placeholder="@daily" />
+        </label>
+        <pre class="console__body" id="yamlPreview" hidden style="max-height:180px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:10px;font-size:12px;"></pre>
         <div class="form__actions">
           <button type="button" class="btn btn--destructive btn--quiet u-push-right" id="removeBtn"
             title="Remove from catalogue">Remove</button>
+          <button type="button" class="btn" id="previewYamlBtn">Preview YAML</button>
           <button type="button" class="btn" id="setActiveBtn">Set as active</button>
           <button type="submit" class="btn btn--primary">Save</button>
         </div>
@@ -235,21 +283,34 @@
     </header>
     <div class="modal__body">
       <label class="field">
-        <span class="field__label">Backend API base URL <small>frontend only</small></span>
-        <input id="apiBaseInput" type="text" placeholder="http://localhost:8765" />
-        <small class="hint">Where the Toolforge Manager API runs. Blank = same origin.</small>
-      </label>
-      <label class="field">
-        <span class="field__label">Wikimedia username</span>
+        <span class="field__label">UNIX shell username <small>Toolforge SSH user</small></span>
         <input id="cfgUsername" type="text" placeholder="your-shell-username" />
+        <small class="hint">Your lowercase UNIX shell username from <a href="https://toolsadmin.wikimedia.org/profile/settings/accounts/" target="_blank" rel="noopener">toolsadmin.wikimedia.org</a> (not your Wiki display name).</small>
       </label>
       <label class="field">
         <span class="field__label">SSH private key path</span>
-        <input id="cfgSshKey" type="text" placeholder="~/.ssh/id_rsa" />
+        <div class="inline">
+          <input id="cfgSshKey" type="text" placeholder="~/.ssh/id_ed25519_toolforge" />
+          <button type="button" class="btn" id="genSshKeyBtn">Generate key</button>
+        </div>
+        <small class="hint">Path to your local private key, or click <strong>Generate key</strong> to create an Ed25519 pair automatically.</small>
       </label>
+      <div id="pubKeyBox" class="field" hidden>
+        <span class="field__label">Public key <small>paste this into Wikitech Preferences → SSH keys</small></span>
+        <div class="inline">
+          <input id="cfgPubKey" type="text" readonly />
+          <button type="button" class="btn" id="copyPubKeyBtn">Copy</button>
+        </div>
+        <small class="hint">Add this public key in <a href="https://wikitech.wikimedia.org/wiki/Special:Preferences#mw-prefsection-openstack" target="_blank" rel="noopener">Wikitech SSH Preferences</a>, then click <strong>Test connection</strong>.</small>
+      </div>
       <label class="field">
         <span class="field__label">Bastion host</span>
         <input id="cfgBastion" type="text" placeholder="login.toolforge.org" />
+      </label>
+      <label class="field">
+        <span class="field__label">GitHub token <small>optional — for opening PRs</small></span>
+        <input id="cfgGithubToken" type="password" placeholder="ghp_... (paste to set or update)" autocomplete="off" />
+        <small class="hint" id="cfgGithubHint">Only needed for <strong>Add Gunicorn PR</strong>. Create a classic PAT with <code>repo</code> scope at <a href="https://github.com/settings/tokens/new?scopes=repo&description=Deployr" target="_blank" rel="noopener">GitHub Tokens</a>.</small>
       </label>
       <div class="form__actions">
         <button class="btn" id="testConnBtn">Test connection</button>
@@ -290,6 +351,24 @@
         <div class="field-row">
           <label class="field"><span class="field__label">Default branch</span><input id="addBranch"
               type="text" /></label>
+          <label class="field"><span class="field__label">Runtime / Stack</span>
+            <select id="addRuntime">
+              <option value="python">Python</option>
+              <option value="node">Node.js</option>
+              <option value="static-spa">Static SPA (React / Vite)</option>
+              <option value="go">Go</option>
+              <option value="php">PHP</option>
+              <option value="static">Static HTML</option>
+              <option value="procfile">Existing Procfile</option>
+              <option value="custom">Custom</option>
+            </select>
+          </label>
+        </div>
+        <div class="field-row" id="addPythonFields">
+          <label class="field"><span class="field__label">Entry file</span><input id="addEntry" type="text"
+              placeholder="app.py" /></label>
+          <label class="field"><span class="field__label">App variable</span><input id="addAppVar" type="text"
+              placeholder="app" /></label>
           <label class="field"><span class="field__label">Python image</span>
             <select id="addPy">
               <option value="python3.11">python3.11</option>
@@ -299,10 +378,10 @@
           </label>
         </div>
         <div class="field-row">
-          <label class="field"><span class="field__label">Entry file</span><input id="addEntry" type="text"
-              placeholder="app.py" /></label>
-          <label class="field"><span class="field__label">App variable</span><input id="addAppVar" type="text"
-              placeholder="app" /></label>
+          <label class="field"><span class="field__label">Start command</span><input id="addStartCmd" type="text"
+              placeholder="auto-detected" /></label>
+          <label class="field"><span class="field__label">Port</span><input id="addPort" type="number"
+              value="8000" /></label>
         </div>
         <label class="field"><span class="field__label">Language</span><input id="addLang" type="text"
             placeholder="Python" /></label>
@@ -319,7 +398,6 @@
   <!-- ───────── Toasts ───────── -->
   <div class="toasts" id="toasts" aria-live="assertive"></div>
 
-  <script src="./data.js"></script>
   <script src="./app.js"></script>
 </body>
 

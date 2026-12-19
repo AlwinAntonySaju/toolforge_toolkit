@@ -34,52 +34,21 @@ DB_NAME = os.environ.get("DEPLOYR_DB_NAME", "deployr")
 # Columns a client is allowed to write (id is handled separately).
 _WRITABLE = [
     "name", "tool", "repo", "git_url", "branch", "entry_file", "app_var_name",
-    "python_version", "language", "description", "url", "live", "status",
+    "python_version", "runtime", "component_type", "start_command", "port",
+    "schedule", "language", "description", "url", "live", "status",
     "last_deploy", "sort_order",
 ]
 
-# ── Seed payloads ──────────────────────────────────────────────────────
-SEED = []
-
-
-# ── Connectivity check + seeding ───────────────────────────────────────
+# ── Connectivity check ─────────────────────────────────────────────────
 
 def init_db():
     """
-    Check connectivity and seed the table if empty.
+    Ensure database connectivity and tables exist.
 
-    Table creation is handled by `flask db upgrade` (Flask-Migrate / Alembic).
-    This function only seeds initial data — it does NOT create tables.
-
-    Raises if the DB is genuinely unreachable. Warns (but does not raise) if the
-    schema is stale (e.g. a pending migration hasn't been applied yet).
+    Raises if the DB is genuinely unreachable.
     """
-    from pymysql.err import OperationalError as PyMySQLOperationalError
-    from sqlalchemy.exc import OperationalError as SAOperationalError
-
-    try:
-        db.session.execute(db.text("SELECT 1"))
-    except (SAOperationalError, PyMySQLOperationalError) as e:
-        raise
-
-    try:
-        if Tool.query.count() == 0:
-            _seed()
-    except (SAOperationalError, PyMySQLOperationalError):
-        import warnings
-        warnings.warn(
-            "[deployr] Schema out of date — run `flask db upgrade` to apply "
-            "pending migrations. Seeding skipped.",
-            stacklevel=2,
-        )
-
-
-def _seed():
-    """Insert seed rows via ORM."""
-    for row in SEED:
-        if not Tool.query.get(row["id"]):
-            db.session.add(Tool(**row))
-    db.session.commit()
+    db.session.execute(db.text("SELECT 1"))
+    db.create_all()
 
 
 # ── CRUD helpers ───────────────────────────────────────────────────────
@@ -171,7 +140,9 @@ def derive_from_url(url):
     return {
         "id": slug, "name": name, "tool": slug, "repo": full, "git_url": u,
         "branch": "main", "entry_file": "app.py", "app_var_name": "app",
-        "python_version": "python3.11", "language": "", "description": "",
+        "python_version": "python3.11", "runtime": "python", "component_type": "continuous",
+        "start_command": "", "port": 8000, "schedule": "",
+        "language": "", "description": "",
         "url": f"https://{slug}.toolforge.org/", "live": 0, "status": "unknown",
         "_host": host, "_owner": owner, "_repo": repo,
     }
