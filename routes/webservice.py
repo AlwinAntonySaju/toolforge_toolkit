@@ -1,19 +1,13 @@
 from flask import Blueprint, request, jsonify
 from services.components_service import get_deployment_status
-from services.config_service import load_config, build_config, validate_config
+from services.config_service import apply_request_overrides, load_config, validate_config
 from services.ssh_service import run_ssh_command_capture
 
 webservice_bp = Blueprint('webservice', __name__)
 
 def _get_config(data):
     """Merge saved config with any overrides from request body."""
-    config = load_config()
-    runtime = build_config(data)
-    if runtime.get("tool_name"):
-        config["tool_name"] = runtime["tool_name"]
-    if runtime.get("username"):
-        config["username"] = runtime["username"]
-    return config
+    return apply_request_overrides(load_config(), data, fields=("tool_name", "username"))
 
 
 @webservice_bp.route("/api/webservice/status", methods=["POST"])

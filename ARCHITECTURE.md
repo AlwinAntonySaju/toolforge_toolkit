@@ -42,10 +42,10 @@ Two separate databases are involved — don't confuse them:
 │  - Deploy / Start / Stop     │ ◄────── │  │ deploy.py   webservice.py       │   │
 │  - live log console          │  JSON   │  └─────────────┬───────────────────┘   │
 └──────────────────────────────┘         │   ┌────────────┴── services/ ──────┐   │
-                                          │   │ deploy_service  ssh_service    │   │
-        ┌─────────────────────┐           │   │ config_service  download_svc   │   │
+                                          │   │ components_svc  ssh_service    │   │
+        ┌─────────────────────┐           │   │ config_service                 │   │
         │ deployr.tools (DB)  │◄──────────┤   └────────────┬───────────────────┘   │
-        │ MariaDB / MySQL     │  db.py    │                │ ssh / scp              │
+        │ SQLite / MariaDB    │  db.py    │                │ ssh                   │
         └─────────────────────┘           └────────────────┼───────────────────────┘
                                                             ▼
                                           ┌──────────────────────────────────────┐
@@ -63,22 +63,19 @@ Two separate databases are involved — don't confuse them:
 toolforge_toolkit/
 ├── app.py                      # Flask entry point: registers blueprints, serves the UI
 ├── db.py                       # Catalogue DB layer (schema, seed, CRUD, URL parsing)
-├── github_pr_creator.py        # Opens a CD-workflow PR on the target repo
-├── flask_cd.yml / node_cd.yml  # GitHub Actions CD templates copied into target repos
-├── requirements.txt            # flask, PyMySQL
+├── github_pr_creator.py        # Opens a server/Procfile PR on the target repo
+├── requirements.txt            # Flask, SQLAlchemy, PyMySQL, PyYAML, etc.
 ├── routes/                     # HTTP layer (thin Flask blueprints)
 │   ├── tools.py                #   /api/tools*       (catalogue CRUD + inspect)
-│   ├── config.py               #   /api/config, /api/test-connection
-│   ├── deploy.py               #   /api/deploy
+│   ├── config.py               #   /api/config*, /api/test-connection
+│   ├── deploy.py               #   /api/deploy, /api/components/*
 │   └── webservice.py           #   /api/webservice/*
 ├── services/                   # Business logic (no Flask imports)
-│   ├── deploy_service.py       #   the end-to-end deploy pipeline
-│   ├── ssh_service.py          #   ssh/scp command construction + execution
-│   ├── config_service.py       #   ~/.toolforge_config.json read/write + key check
-│   └── download_service.py     #   git clone / archive download + extract
+│   ├── components_service.py   #   toolforge.yaml v1beta1 build, config, & deploy
+│   ├── ssh_service.py          #   ssh command construction + execution
+│   └── config_service.py       #   ~/.toolforge_config.json read/write + key check
 └── frontend/                   # Dashboard (vanilla HTML/CSS/JS, no build step)
-    ├── index.html · styles.css · app.js
-    └── data.js                 # offline fallback catalogue
+    └── index.html · styles.css · app.js
 ```
 
 ---
@@ -91,34 +88,22 @@ What happens when you click **Deploy** on a card:
 sequenceDiagram
     participant UI as Browser (app.js)
     participant API as routes/deploy.py
-    participant SVC as services/deploy_service.py
+    participant SVC as services/components_service.py
     participant TF as Toolforge VM (over SSH)
 
-    UI->>API: POST /api/deploy {url, tool_name, entry_file, ...}
-    API->>SVC: deploy_from_url(config, params)
-    SVC->>SVC: verify_and_read_ssh_key()  (local key OK?)
-    SVC->>TF: ssh "echo ready"  (bastion reachable?)
-    SVC->>SVC: download_source_files(url)  (git clone / unzip locally)
-    SVC->>SVC: build app.py wrapper (if entry != app.py) + deploy.sh
-    SVC->>TF: scp bundle → /tmp/tf_deploy_<tool>_<id>
-    SVC->>TF: ssh (as tool) bash deploy.sh
-    Note over TF: clear src · copy code · replica.my.cnf→.env ·<br/>venv via k8s job · webservice restart
-    SVC->>TF: ssh rm -rf staging
-    opt app_type provided
-        SVC->>SVC: create_github_action_pr()  (adds CD workflow PR)
+    UI->>API: POST /api/deploy {url, tool_name, runtime, ...}
+    API->>SVC: deploy_component(config, params, env_vars)
+    SVC->>SVC: verify_and_read_ssh_key()
+    SVC->>TF: ssh "echo ready"
+    SVC->>SVC: build_toolforge_config() + render_toolforge_yaml()
+    SVC->>TF: ssh (as tool) toolforge config create
+    opt env_vars provided
+        SVC->>TF: ssh (as tool) toolforge envvars create ...
     end
-    SVC-->>API: {success, logs[], url}
-    API-->>UI: JSON  → streamed into the log console
+    SVC->>TF: curl Components API /deployment?force-build=true&force-run=true
+    SVC-->>API: {success, logs[], deployment_id, status, yaml, url}
+    API-->>UI: JSON → streamed into the log console
 ```
-
-The remote `deploy.sh` (generated in `deploy_service.py`) runs **as the tool user** and:
-1. Clears & recreates `~/www/python/src`, copies the new code in.
-2. **Reads `~/replica.my.cnf` and writes DB creds into `~/www/python/src/.env`**
-   (`DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_SSL_DISABLED`) — creates the
-   file if missing, appends if present, idempotent on redeploy.
-3. If `requirements.txt` exists, builds a fresh venv via a one-off **Toolforge
-   Kubernetes job** with the matching Python image.
-4. `toolforge webservice <py> restart || start`.
 
 ---
 
@@ -157,20 +142,21 @@ The remote `deploy.sh` (generated in `deploy_service.py`) runs **as the tool use
 ### `routes/deploy.py`
 | Function | Endpoint | Does |
 |---|---|---|
-| `deploy_endpoint()` | `POST /api/deploy` | Validates `url` + config, applies per-request overrides, calls `deploy_from_url`. |
+| `deploy_endpoint()` | `POST /api/deploy` | Validates `url` + config, applies per-request overrides, calls `deploy_component`. |
 
-### `services/deploy_service.py`
+### `services/components_service.py`
 | Function | Does |
 |---|---|
-| `deploy_from_url(config, params)` | The whole pipeline (§4): key check → bastion check → download → build wrapper + `deploy.sh` → scp → run as tool → cleanup → optional CD PR. Returns `{success, logs[], url}`. `logs` are category-tagged (`info/remote/success/error/warning`) and streamed to the console. |
+| `build_toolforge_config(params)` / `render_toolforge_yaml(cfg)` | Builds and serializes a `v1beta1` `toolforge.yaml` dict. |
+| `detect_stack_from_github(owner, repo, branch)` | Inspects GitHub repo root to infer runtime, start command, and port. |
+| `check_http_server_in_repo(...)` | Checks whether `gunicorn` or `serve` is present in the target GitHub repo. |
+| `deploy_component(config, params, env_vars)` | End-to-end deploy: key check → bastion check → `toolforge config create` → `toolforge envvars create` → Components API deployment trigger. |
 
 ### `services/ssh_service.py`
 | Function | Does |
 |---|---|
 | `get_ssh_cmd_base(config, tty)` | Builds the `ssh` command (key, `BatchMode=yes`, no host-key prompts, `user@bastion`). |
-| `get_scp_cmd_base(config, local, remote, recursive)` | Builds the `scp` command. |
 | `run_ssh_command_capture(config, command, as_tool)` | Runs a remote command (optionally `sudo -i -u tools.<tool>`); returns `(stdout, stderr, code)` with a 180s timeout. |
-| `upload_to_bastion(config, local, remote)` | SCPs a file/dir to the bastion (120s timeout). |
 
 ### `services/config_service.py`
 | Function | Does |
@@ -178,32 +164,27 @@ The remote `deploy.sh` (generated in `deploy_service.py`) runs **as the tool use
 | `get_config_path()` | Path to `~/.toolforge_config.json`. |
 | `load_config()` | Loads it, or returns defaults (`bastion_host=login.toolforge.org`). |
 | `save_config(config)` | Writes it as JSON. |
+| `apply_request_overrides(config, data, fields)` | Overlays non-empty string fields from request data onto `config`. |
 | `verify_and_read_ssh_key(config)` | Confirms the key path exists and looks like a private key; raises otherwise. |
-
-### `services/download_service.py`
-| Function | Does |
-|---|---|
-| `download_source_files(url, target_dir)` | Detects git vs archive: `git clone` for repos, else download + unzip/untar, flattening a single nested top dir. Returns `"git"` or `"archive"`. |
+| `generate_ssh_keypair(key_path, overwrite)` | Generates an Ed25519 SSH key pair and returns its path and public key. |
 
 ### `github_pr_creator.py`
 | Function | Does |
 |---|---|
 | `parse_github_url(url)` | Extracts `(owner, repo)` from HTTPS or SSH GitHub URLs. |
 | `create_pull_request(...)` | Opens a PR via the GitHub REST API. |
-| `create_github_action_pr(repo_url, app_type, token)` | Clones the target repo, drops the right `*_cd.yml` into `.github/workflows/deploy.yml`, commits, pushes a new branch, opens the PR. |
+| `create_http_server_setup_pr(...)` | Clones the target repo, adds `gunicorn`/`serve` and a `Procfile`, pushes a new branch, and opens a PR. |
 
 ### `db.py` — catalogue data layer
 | Function | Does |
 |---|---|
-| `_connect(with_db)` | Opens a PyMySQL connection (DictCursor, autocommit) using `DB_CONF` + `DB_NAME`. |
-| `init_db()` | Creates the `deployr` database + `tools` table; seeds from `SEED` if empty. Idempotent. |
-| `_seed(cur)` | Bulk-inserts the seed rows. |
+| `init_db()` | Verifies DB connectivity and creates tables via `db.create_all()`. |
 | `list_tools()` | All tools as JSON-ready dicts (`last_deploy`→`lastDeploy`, `live`→bool), ordered. |
 | `slugify(s)` | Toolforge-friendly slug (lowercase, hyphenated, alnum). |
 | `derive_from_url(url)` | Parses a git/archive URL into a tool skeleton (id, name, repo, tool, defaults). |
 | `ensure_unique_id(base)` | Returns `base`, or `base-2`, `base-3`… if taken. |
 | `upsert_tool(data)` | Insert-or-update by id (whitelisted columns); returns the stored record. |
-| `get_tool(tid)` / `delete_tool(tid)` | Fetch / remove one tool. |
+| `delete_tool(tid)` | Remove one tool by id. |
 | `_next_sort_order()` | `MAX(sort_order)+1` for ordering new tools. |
 
 ---
@@ -214,9 +195,8 @@ Vanilla JS, single IIFE, no framework. Grouped by concern:
 
 | Area | Functions | Does |
 |---|---|---|
-| **State / storage** | `loadTools`, `persistTool` | Seed from DB/fallback; per-tool config overrides kept in `localStorage`. |
-| **API layer** | `apiUrl`, `api`, `pingApi`, `setPill` | `fetch` wrapper + JSON/error handling; health check via `/api/config` drives the Connected/Offline pill. |
-| **Catalogue** | `loadToolsFromApi` | Pulls `/api/tools` (DB); merges local edits; falls back to `data.js` if offline. |
+| **API layer** | `api`, `pingApi`, `setPill` | `fetch` wrapper + JSON/error handling; health check via `/api/config` drives the Connected/Offline pill. |
+| **Catalogue** | `loadToolsFromApi` | Pulls `/api/tools` (DB) and renders the tool cards. |
 | **Config / active tool** | `loadBackendConfig`, `ensureActive`, `saveSettings` | Reads/writes backend config; sets the "active" tool before status/control calls. |
 | **Status** | `parseStatus`, `refreshStatus`, `refreshStatusByName` | Maps `toolforge webservice status` text → running/stopped/unknown. |
 | **Deploy** | `deploy`, `streamLogs` | `POST /api/deploy`; streams category-colored log lines into the console. |
@@ -227,8 +207,6 @@ Vanilla JS, single IIFE, no framework. Grouped by concern:
 | **Add a tool** | `openAdd`, `closeAdd`, `inspectRepo`, `saveNewTool`, `deleteTool` | Paste URL → Inspect → edit → Add (or Remove). |
 | **Toasts / theme / misc** | `toast`, `toastIcon`, `initTheme`, `toggleTheme`, `escapeHtml`, `prettyHost`, … | Notifications, light/Codex-night theme, helpers. |
 | **Boot** | `wire`, `init` | Binds events; on load: theme → render → ping → load tools → load config. |
-
-`data.js` holds `window.DEPLOYR_TOOLS`, used **only** when the DB/API is unreachable.
 
 ---
 

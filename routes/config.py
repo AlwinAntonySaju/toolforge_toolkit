@@ -89,12 +89,11 @@ def generate_ssh_key_endpoint():
     config = load_config()
     config["ssh_key"] = result["ssh_key"]
     save_config(config)
-    config["has_ssh_key"] = True
 
     return jsonify({
         "success": True,
         "ssh_key": result["ssh_key"],
         "public_key": result["public_key"],
         "already_exists": result["already_exists"],
-        "config": config,
+        "config": _public_config(config),
     })

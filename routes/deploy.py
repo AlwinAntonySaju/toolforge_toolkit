@@ -8,33 +8,25 @@ from services.components_service import (
     deploy_component,
     render_toolforge_yaml,
 )
-from services.config_service import load_config, build_config, validate_config
-from services.deploy_service import deploy_from_url
+from services.config_service import apply_request_overrides, load_config, validate_config
 
 deploy_bp = Blueprint("deploy", __name__)
 
 
 @deploy_bp.route("/api/deploy", methods=["POST"])
 def deploy_endpoint():
-    """Deploy a tool via Toolforge Components Service (or legacy SCP mode)."""
+    """Deploy a tool via Toolforge Components Service."""
     data = request.json or {}
     url = data.get("url") or data.get("git_url")
     if not url:
         return jsonify({"success": False, "message": "Missing 'url' parameter in request body"}), 400
 
-    config = load_config()
-    runtime = build_config(data)
-    if runtime.get("tool_name"):
-        config["tool_name"] = runtime["tool_name"]
-
+    config = apply_request_overrides(load_config(), data, fields=("tool_name",))
     missing = validate_config(config)
     if missing:
         return jsonify({"success": False, "message": f"Missing required fields: {', '.join(missing)}"}), 400
 
     env_vars = data.get("env_vars", {})
-    if data.get("mode") == "legacy":
-        return jsonify(deploy_from_url(config, data, env_vars))
-
     return jsonify(deploy_component(config, data, env_vars))
 
 
@@ -51,7 +43,6 @@ def preview_yaml_endpoint():
 
 
 @deploy_bp.route("/api/components/server-pr", methods=["POST"])
-@deploy_bp.route("/api/components/gunicorn-pr", methods=["POST"])
 def server_pr_endpoint():
     """Open a GitHub PR adding the HTTP server package and Procfile to the target repo."""
     data = request.json or {}

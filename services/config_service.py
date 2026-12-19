@@ -44,21 +44,16 @@ def save_config(config):
         return False
 
 
-def build_config(data: dict) -> dict:
-    """Builds the runtime config from the request body and environment.
-
-    Per-request, user-specific values (``username``, ``tool_name``) come from
-    the frontend request body. Host/infra values (``bastion_host``, the SSH key
-    path) come from the environment (.env). The returned dict keeps the shape
-    the SSH and deploy services already expect.
-    """
+def apply_request_overrides(
+    config: dict, data: dict | None, fields: tuple = ("tool_name",)
+) -> dict:
+    """Overlay non-empty string fields from request data onto config."""
     data = data or {}
-    return {
-        "username": (data.get("username") or "").strip(),
-        "tool_name": (data.get("tool_name") or "").strip(),
-        "bastion_host": os.environ.get("TOOLFORGE_BASTION_HOST", DEFAULT_BASTION_HOST),
-        "ssh_key": os.environ.get("TOOLFORGE_SSH_KEY", ""),
-    }
+    for field in fields:
+        val = (data.get(field) or "").strip()
+        if val:
+            config[field] = val
+    return config
 
 
 def validate_config(config: dict, required: tuple = ("username", "tool_name")) -> list:

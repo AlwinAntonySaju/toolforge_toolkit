@@ -23,7 +23,6 @@ logger = logging.getLogger(__name__)
 CONFIG_VERSION = "v1beta1"
 DEFAULT_PORT = 8000
 VALID_COMPONENT_TYPES = {"continuous", "scheduled"}
-VALID_RUNTIMES = {"python", "node", "static-spa", "go", "php", "static", "procfile", "custom"}
 
 _STATIC_RUNTIME_CMDS = {
     "node": ("npm start", None),
@@ -129,18 +128,6 @@ def render_toolforge_yaml(config_dict: dict) -> str:
     return yaml.safe_dump(config_dict, sort_keys=False, default_flow_style=False)
 
 
-def parse_toolforge_yaml(yaml_text: str) -> dict:
-    """Parse and validate a toolforge.yaml string."""
-    data = yaml.safe_load(yaml_text)
-    if not isinstance(data, dict):
-        raise ValueError("toolforge.yaml must be a YAML mapping.")
-    if data.get("config_version") != CONFIG_VERSION:
-        raise ValueError(f"Unsupported config_version: {data.get('config_version')!r}")
-    if not isinstance(data.get("components"), dict) or not data["components"]:
-        raise ValueError("toolforge.yaml must define at least one component.")
-    return data
-
-
 def _fetch_raw_github_file(owner: str, repo: str, branch: str, path: str) -> str | None:
     """Fetch a raw file from GitHub; returns None if missing or unreachable."""
     url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}"
@@ -241,12 +228,6 @@ def detect_stack_from_github(owner: str, repo: str, branch: str = "main") -> dic
         return {"runtime": "static", "start_command": f"python3 -m http.server {DEFAULT_PORT}", "port": DEFAULT_PORT, "language": "HTML"}
 
     return {}
-
-
-def check_gunicorn_in_repo(git_url: str, branch: str = "main") -> dict:
-    """Backward-compatible wrapper checking gunicorn in Python repos."""
-    res = check_http_server_in_repo(git_url, branch=branch, runtime="python", server_package="gunicorn")
-    return {"checked": res["checked"], "has_gunicorn": res["has_server"], "reason": res["reason"]}
 
 
 def check_http_server_in_repo(
@@ -489,7 +470,6 @@ def deploy_component(config: dict, params: dict, env_vars: dict | None = None) -
             "logs": logs,
             "yaml": yaml_text,
             "needs_server_pr": needs_server_pr,
-            "needs_gunicorn_pr": needs_server_pr,
             "server_package": server_pkg,
         }
     if apply_out:
@@ -519,7 +499,6 @@ def deploy_component(config: dict, params: dict, env_vars: dict | None = None) -
             "logs": logs,
             "yaml": yaml_text,
             "needs_server_pr": needs_server_pr,
-            "needs_gunicorn_pr": needs_server_pr,
             "server_package": server_pkg,
         }
 

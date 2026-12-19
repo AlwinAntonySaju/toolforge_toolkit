@@ -15,7 +15,6 @@
 
   // ── State ──────────────────────────────────────────────
   const LS = {
-    tools: "deployr.tools",
     theme: "deployr.theme",
   };
 
@@ -33,27 +32,9 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
-  // ── Persistence of per-tool edits ──────────────────────
-  function persistTool(tool) {
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(LS.tools) || "{}"); } catch (_) { }
-    saved[tool.id] = {
-      tool: tool.tool, git_url: tool.git_url, branch: tool.branch,
-      runtime: tool.runtime || "python",
-      entry_file: tool.entry_file, app_var_name: tool.app_var_name,
-      python_version: tool.python_version,
-      component_type: tool.component_type || "continuous",
-      start_command: tool.start_command || "",
-      port: tool.port || 8000,
-      schedule: tool.schedule || "",
-    };
-    localStorage.setItem(LS.tools, JSON.stringify(saved));
-  }
-
   // ── API layer ──────────────────────────────────────────
-  function apiUrl(path) { return path; }
   async function api(path, { method = "GET", body } = {}) {
-    const res = await fetch(apiUrl(path), {
+    const res = await fetch(path, {
       method,
       headers: body ? { "Content-Type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined,
@@ -241,7 +222,7 @@
       });
       state.activeTool = tool.tool;
       const prBtn = $("#serverPrBtn");
-      prBtn.hidden = !(data.needs_server_pr || data.needs_gunicorn_pr);
+      prBtn.hidden = !data.needs_server_pr;
       if (!prBtn.hidden) {
         const pkg = data.server_package || "gunicorn";
         prBtn.textContent = `Add ${pkg.charAt(0).toUpperCase() + pkg.slice(1)} PR`;
@@ -375,7 +356,7 @@
           ${isActive ? `<span class="card__active-flag">active</span>` : ""}
         </div>
         <div class="card__footer">
-          <a class="card__link" href="${escapeAttr(t.url)}" target="_blank" rel="noopener">
+          <a class="card__link" href="${escapeHtml(t.url)}" target="_blank" rel="noopener">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
             ${prettyHost(t.url)}
           </a>
@@ -546,8 +527,6 @@
     requestAnimationFrame(step);
   }
 
-  // ── Mission clock (UTC) ────────────────────────────────
-
   // ── Add payload (paste repo → inspect → save) ──────────
   function openAdd() {
     $("#addUrl").value = "";
@@ -649,7 +628,6 @@
   function byId(id) { return state.tools.find((t) => t.id === id); }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   function escapeHtml(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
-  function escapeAttr(s) { return escapeHtml(s); }
   function prettyHost(url) { try { return new URL(url).host; } catch { return url || ""; } }
   function spinnerSvg() {
     return `<svg class="spin" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>`;
@@ -854,7 +832,6 @@
       t.port = Number(f.port.value) || 8000;
       t.start_command = f.start_command.value.trim();
       t.schedule = f.schedule.value.trim();
-      persistTool(t);
       if (state.apiOnline) {
         try {
           await api("/api/tools", {

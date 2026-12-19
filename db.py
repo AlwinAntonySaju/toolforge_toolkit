@@ -17,7 +17,6 @@ Connection details come from environment variables (set in app.py):
 
 import os
 import re
-import datetime
 
 from extensions import db
 from models import Tool
@@ -57,12 +56,6 @@ def list_tools():
     """Return all tools as JSON-ready dicts, ordered by sort_order then name."""
     tools = Tool.query.order_by(Tool.sort_order, Tool.name).all()
     return [t.to_dict() for t in tools]
-
-
-def get_tool(tid):
-    """Return a single tool dict, or None."""
-    t = Tool.query.get(tid)
-    return t.to_dict() if t else None
 
 
 def upsert_tool(data):
