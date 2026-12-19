@@ -58,6 +58,10 @@ def inspect_tool_endpoint():
         owner, repo = derived.get("_owner"), derived.get("_repo")
         derived.update(_enrich_from_github(owner, repo))
         derived.update(detect_stack_from_github(owner, repo, derived.get("branch") or "main"))
+    if (derived.get("runtime") or "python") != "python":
+        derived["entry_file"] = ""
+        derived["app_var_name"] = ""
+        derived["python_version"] = ""
     if DB_OK:
         derived["id"] = db.ensure_unique_id(derived.get("tool") or derived.get("id"))
     else:
@@ -82,6 +86,10 @@ def create_tool_endpoint():
     base = db.derive_from_url(data["git_url"])
     for k in ("_host", "_owner", "_repo"):
         base.pop(k, None)
+    if data.get("runtime") and data.get("runtime") != "python":
+        base["entry_file"] = ""
+        base["app_var_name"] = ""
+        base["python_version"] = ""
     merged = {**base, **{k: v for k, v in data.items() if v not in (None, "")}}
     if not data.get("id"):
         merged["id"] = db.ensure_unique_id(merged.get("tool") or merged["id"])

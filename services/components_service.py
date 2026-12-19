@@ -29,7 +29,7 @@ _STATIC_RUNTIME_CMDS = {
     "static-spa": ("npx serve -s dist -l {port}", "serve"),
     "go": ("./app", None),
     "php": ("heroku-php-apache2", None),
-    "static": ("python3 -m http.server {port}", None),
+    "static": ("npx serve -s . -l {port}", "serve"),
     "procfile": ("web", None),
 }
 
@@ -63,7 +63,7 @@ def resolve_start_command(params: dict) -> tuple[str, str | None]:
         pkg = None
         if runtime == "python" and "gunicorn" in explicit.lower():
             pkg = "gunicorn"
-        elif runtime == "static-spa" and "serve" in explicit.lower():
+        elif runtime in ("static", "static-spa") and "serve" in explicit.lower():
             pkg = "serve"
         return explicit, pkg
 
@@ -225,7 +225,12 @@ def detect_stack_from_github(owner: str, repo: str, branch: str = "main") -> dic
         return {"runtime": "php", "start_command": "heroku-php-apache2", "port": DEFAULT_PORT, "language": "PHP"}
 
     if "index.html" in files:
-        return {"runtime": "static", "start_command": f"python3 -m http.server {DEFAULT_PORT}", "port": DEFAULT_PORT, "language": "HTML"}
+        return {
+            "runtime": "static",
+            "start_command": f"npx serve -s . -l {DEFAULT_PORT}",
+            "port": DEFAULT_PORT,
+            "language": "HTML",
+        }
 
     return {}
 
@@ -252,10 +257,10 @@ def check_http_server_in_repo(
     owner, repo = match.group(1), match.group(2)
     branch = (branch or "main").strip() or "main"
 
-    if runtime == "static-spa" and server_package == "serve":
+    if runtime in ("static", "static-spa") and server_package == "serve":
         raw_pkg = _fetch_raw_github_file(owner, repo, branch, "package.json")
         if not raw_pkg:
-            return {"checked": False, "has_server": False, "server_package": "serve", "reason": "package.json not found."}
+            return {"checked": True, "has_server": False, "server_package": "serve", "reason": "package.json not found."}
         try:
             pkg = json.loads(raw_pkg)
             deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}

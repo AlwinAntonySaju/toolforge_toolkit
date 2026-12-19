@@ -211,9 +211,9 @@
           tool_name: tool.tool,
           branch: tool.branch || "main",
           runtime: tool.runtime || "python",
-          entry_file: tool.entry_file || "app.py",
-          app_var_name: tool.app_var_name || "app",
-          python_version: tool.python_version || "python3.11",
+          entry_file: (tool.runtime || "python") === "python" ? (tool.entry_file || "app.py") : (tool.entry_file || ""),
+          app_var_name: (tool.runtime || "python") === "python" ? (tool.app_var_name || "app") : (tool.app_var_name || ""),
+          python_version: (tool.runtime || "python") === "python" ? (tool.python_version || "python3.11") : (tool.python_version || ""),
           component_type: tool.component_type || "continuous",
           start_command: tool.start_command || "",
           port: Number(tool.port) || 8000,
@@ -408,7 +408,7 @@
     f.runtime.value = tool.runtime || "python";
     f.entry_file.value = tool.entry_file || "";
     f.app_var_name.value = tool.app_var_name || "";
-    f.python_version.value = tool.python_version || "python3.11";
+    f.python_version.value = tool.python_version || (f.runtime.value === "python" ? "python3.11" : "");
     f.branch.value = tool.branch || "";
     f.component_type.value = tool.component_type || "continuous";
     f.port.value = tool.port || 8000;
@@ -550,13 +550,15 @@
       if (!data.success) throw new Error(data.message || "inspect failed");
       const t = data.tool;
       state.addDraft = t;
+      const runtime = t.runtime || "python";
+      const isPython = runtime === "python";
       $("#addName").value = t.name || "";
       $("#addTool").value = t.tool || "";
       $("#addBranch").value = t.branch || "main";
-      $("#addRuntime").value = t.runtime || "python";
-      $("#addPy").value = t.python_version || "python3.11";
-      $("#addEntry").value = t.entry_file || "app.py";
-      $("#addAppVar").value = t.app_var_name || "app";
+      $("#addRuntime").value = runtime;
+      $("#addPy").value = isPython ? (t.python_version || "python3.11") : (t.python_version || "");
+      $("#addEntry").value = isPython ? (t.entry_file || "app.py") : (t.entry_file || "");
+      $("#addAppVar").value = isPython ? (t.app_var_name || "app") : (t.app_var_name || "");
       $("#addStartCmd").value = t.start_command || "";
       $("#addPort").value = t.port || 8000;
       $("#addLang").value = t.language || "";
@@ -575,6 +577,8 @@
   async function saveNewTool() {
     if (!state.addDraft) { toast("warn", "Inspect first", "Paste a URL and inspect it."); return; }
     const tool = $("#addTool").value.trim();
+    const runtime = $("#addRuntime").value || "python";
+    const isPython = runtime === "python";
     const payload = {
       git_url: state.addDraft.git_url,
       id: state.addDraft.id,
@@ -582,10 +586,10 @@
       name: $("#addName").value.trim() || tool,
       tool,
       branch: $("#addBranch").value.trim() || "main",
-      runtime: $("#addRuntime").value || "python",
-      python_version: $("#addPy").value,
-      entry_file: $("#addEntry").value.trim() || "app.py",
-      app_var_name: $("#addAppVar").value.trim() || "app",
+      runtime,
+      python_version: isPython ? $("#addPy").value : "",
+      entry_file: isPython ? ($("#addEntry").value.trim() || "app.py") : "",
+      app_var_name: isPython ? ($("#addAppVar").value.trim() || "app") : "",
       start_command: $("#addStartCmd").value.trim(),
       port: Number($("#addPort").value) || 8000,
       language: $("#addLang").value.trim(),
@@ -761,8 +765,8 @@
             git_url: f.git_url.value.trim(),
             branch: f.branch.value.trim() || "main",
             runtime: f.runtime.value,
-            entry_file: f.entry_file.value.trim() || "app.py",
-            app_var_name: f.app_var_name.value.trim() || "app",
+            entry_file: f.runtime.value === "python" ? (f.entry_file.value.trim() || "app.py") : "",
+            app_var_name: f.runtime.value === "python" ? (f.app_var_name.value.trim() || "app") : "",
             component_type: f.component_type.value,
             port: Number(f.port.value) || 8000,
             start_command: f.start_command.value.trim(),
@@ -789,8 +793,8 @@
           body: {
             git_url: t.git_url,
             runtime: t.runtime || "python",
-            entry_file: t.entry_file || "app.py",
-            app_var_name: t.app_var_name || "app",
+            entry_file: (t.runtime || "python") === "python" ? (t.entry_file || "app.py") : "",
+            app_var_name: (t.runtime || "python") === "python" ? (t.app_var_name || "app") : "",
             port: Number(t.port) || 8000,
             start_command: t.start_command || "",
           },
@@ -824,9 +828,10 @@
       t.tool = f.tool.value.trim();
       t.git_url = f.git_url.value.trim();
       t.runtime = f.runtime.value;
-      t.entry_file = f.entry_file.value.trim();
-      t.app_var_name = f.app_var_name.value.trim();
-      t.python_version = f.python_version.value;
+      const isPython = t.runtime === "python";
+      t.entry_file = isPython ? f.entry_file.value.trim() : "";
+      t.app_var_name = isPython ? f.app_var_name.value.trim() : "";
+      t.python_version = isPython ? f.python_version.value : "";
       t.branch = f.branch.value.trim();
       t.component_type = f.component_type.value;
       t.port = Number(f.port.value) || 8000;

@@ -97,12 +97,15 @@ def create_http_server_setup_pr(
         subprocess.run(["git", "checkout", "-b", new_branch], cwd=temp_dir, check=True)
 
         files_to_add = ["Procfile"]
-        if runtime_clean == "static-spa":
+        if runtime_clean in ("static", "static-spa"):
             pkg_path = os.path.join(temp_dir, "package.json")
             pkg_data = {}
-            if os.path.exists(pkg_path):
+            pkg_existed = os.path.exists(pkg_path)
+            if pkg_existed:
                 with open(pkg_path, "r", encoding="utf-8") as f:
                     pkg_data = json.load(f)
+            else:
+                pkg_data = {"name": repo, "private": True}
             deps = pkg_data.setdefault("dependencies", {})
             if "serve" not in deps and "serve" not in pkg_data.get("devDependencies", {}):
                 deps["serve"] = "^14.2.0"
@@ -110,10 +113,18 @@ def create_http_server_setup_pr(
                     json.dump(pkg_data, f, indent=2)
                     f.write("\n")
                 files_to_add.append("package.json")
-            out_dir = "build" if "react-scripts" in {**deps, **pkg_data.get("devDependencies", {})} else "dist"
+            elif not pkg_existed:
+                with open(pkg_path, "w", encoding="utf-8") as f:
+                    json.dump(pkg_data, f, indent=2)
+                    f.write("\n")
+                files_to_add.append("package.json")
+            if runtime_clean == "static":
+                out_dir = "."
+            else:
+                out_dir = "build" if "react-scripts" in {**deps, **pkg_data.get("devDependencies", {})} else "dist"
             procfile_line = f"web: npx serve -s {out_dir} -l $PORT\n"
             pkg_label = "serve"
-        else:
+        elif runtime_clean == "python":
             req_path = os.path.join(temp_dir, "requirements.txt")
             existing_req = ""
             if os.path.exists(req_path):
@@ -126,6 +137,8 @@ def create_http_server_setup_pr(
                 files_to_add.append("requirements.txt")
             procfile_line = f"web: gunicorn --bind 0.0.0.0:$PORT {module}:{app_var}\n"
             pkg_label = "gunicorn"
+        else:
+            return {"success": False, "error": f"Unsupported runtime '{runtime}' for HTTP server PR."}
 
         proc_path = os.path.join(temp_dir, "Procfile")
         if not os.path.exists(proc_path):
