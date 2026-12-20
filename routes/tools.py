@@ -63,9 +63,9 @@ def inspect_tool_endpoint():
         derived["app_var_name"] = ""
         derived["python_version"] = ""
     if DB_OK:
-        derived["id"] = db.ensure_unique_id(derived.get("tool") or derived.get("id"))
+        derived["id"] = db.ensure_unique_id(derived.get("id"))
     else:
-        derived["id"] = db.slugify(derived.get("tool") or derived.get("id") or "tool")
+        derived["id"] = db.slugify(derived.get("id") or "tool")
     derived["tool"] = derived["id"]
     derived["url"] = f"https://{derived['tool']}.toolforge.org/"
     for k in ("_host", "_owner", "_repo"):
@@ -81,6 +81,9 @@ def create_tool_endpoint():
     data = request.json or {}
     if not data.get("git_url"):
         return jsonify({"success": False, "message": "Missing 'git_url'."}), 400
+    tool_account = (data.get("tool") or "").strip()
+    if not tool_account:
+        return jsonify({"success": False, "message": "Missing 'tool' Tool account."}), 400
     # Always derive a complete base from the URL, then overlay any client values,
     # so required fields (repo, url, …) are never missing.
     base = db.derive_from_url(data["git_url"])
@@ -91,8 +94,9 @@ def create_tool_endpoint():
         base["app_var_name"] = ""
         base["python_version"] = ""
     merged = {**base, **{k: v for k, v in data.items() if v not in (None, "")}}
+    merged["tool"] = db.slugify(tool_account)
     if not data.get("id"):
-        merged["id"] = db.ensure_unique_id(merged.get("tool") or merged["id"])
+        merged["id"] = db.ensure_unique_id(db.slugify(tool_account))
     try:
         stored = db.upsert_tool(merged)
         return jsonify({"success": True, "tool": stored})
