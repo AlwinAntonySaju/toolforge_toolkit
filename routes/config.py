@@ -5,6 +5,10 @@ from services.config_service import (
     validate_config,
     verify_and_read_ssh_key,
     generate_ssh_keypair,
+    get_config_sources,
+    is_deployr_generated_key,
+    remove_github_token,
+    remove_ssh_key,
 )
 from services.ssh_service import run_ssh_command_capture
 
@@ -13,9 +17,14 @@ config_bp = Blueprint('config', __name__)
 def _public_config(cfg: dict) -> dict:
     """Return config safe for HTTP responses (masks github_token)."""
     token = (cfg.get("github_token") or "").strip()
+    ssh_key = (cfg.get("ssh_key") or "").strip()
+    sources = get_config_sources()
     out = {k: v for k, v in cfg.items() if k != "github_token"}
-    out["has_ssh_key"] = bool((cfg.get("ssh_key") or "").strip())
+    out["has_ssh_key"] = bool(ssh_key)
+    out["ssh_key_source"] = sources["ssh_key_source"]
+    out["ssh_key_is_deployr"] = is_deployr_generated_key(ssh_key) if ssh_key else False
     out["has_github_token"] = bool(token)
+    out["github_token_source"] = sources["github_token_source"]
     out["github_token_masked"] = (f"{token[:4]}••••{token[-4:]}" if len(token) > 8 else ("••••" if token else ""))
     return out
 
@@ -96,4 +105,51 @@ def generate_ssh_key_endpoint():
         "public_key": result["public_key"],
         "already_exists": result["already_exists"],
         "config": _public_config(config),
+    })
+
+
+@config_bp.route("/api/config/ssh-key", methods=["DELETE"])
+def remove_ssh_key_endpoint():
+    """Unlink ssh_key from saved config and optionally delete local key files."""
+    data = request.get_json(silent=True) or {}
+    delete_files = bool(data.get("delete_files", False))
+    confirm_external = bool(data.get("confirm_external_delete", False))
+
+    try:
+        result = remove_ssh_key(
+            delete_files=delete_files,
+            confirm_external_delete=confirm_external,
+        )
+    except ValueError as e:
+        return jsonify({"success": False, "message": str(e)}), 400
+    except RuntimeError as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+    msg = (
+        f"Unlinked and deleted {len(result['deleted_files'])} local key file(s)."
+        if delete_files
+        else "SSH key unlinked from Deployr. Local key files were kept."
+    )
+    return jsonify({
+        "success": True,
+        "message": msg,
+        "deleted_files": result["deleted_files"],
+        "warning": result["warning"],
+        "config": _public_config(result["config"]),
+    })
+
+
+@config_bp.route("/api/config/github-token", methods=["DELETE"])
+def remove_github_token_endpoint():
+    """Remove the saved github_token from ~/.toolforge_config.json."""
+    try:
+        result = remove_github_token()
+    except RuntimeError as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+    return jsonify({
+        "success": True,
+        "message": "GitHub token removed from saved configuration.",
+        "warning": result["warning"],
+        "config": _public_config(result["config"]),
     })

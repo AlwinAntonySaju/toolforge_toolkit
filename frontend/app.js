@@ -26,6 +26,9 @@
     drawerToolId: null,
     apiOnline: true,
     addDraft: null,
+    sshKeySource: null,
+    sshKeyIsDeployr: false,
+    githubTokenSource: null,
   };
 
   // ── Tiny DOM helpers ───────────────────────────────────
@@ -95,6 +98,42 @@
     if (banner) banner.hidden = configured;
   }
 
+  function renderSshKeyState(cfg) {
+    state.sshKeySource = cfg?.ssh_key_source || null;
+    state.sshKeyIsDeployr = Boolean(cfg?.ssh_key_is_deployr);
+    const btn = $("#removeSshKeyBtn");
+    const hint = $("#cfgSshHint");
+    if (btn) btn.hidden = state.sshKeySource !== "config";
+    if (hint) {
+      if (state.sshKeySource === "env") {
+        hint.innerHTML = "Loaded from the <code>TOOLFORGE_SSH_KEY</code> environment variable. Unset it in <code>.env</code> to remove it.";
+      } else {
+        hint.innerHTML = "Path to your local private key, or click <strong>Generate key</strong> to create an Ed25519 pair automatically.";
+      }
+    }
+  }
+
+  function renderGithubTokenState(cfg) {
+    state.githubTokenSource = cfg?.github_token_source || null;
+    const input = $("#cfgGithubToken");
+    const btn = $("#removeTokenBtn");
+    const hint = $("#cfgGithubHint");
+    if (input) {
+      input.value = "";
+      input.placeholder = cfg?.has_github_token
+        ? `Saved (${cfg.github_token_masked || "••••"}) — paste to replace`
+        : "ghp_... (paste to set)";
+    }
+    if (btn) btn.hidden = state.githubTokenSource !== "config";
+    if (hint) {
+      if (state.githubTokenSource === "env") {
+        hint.innerHTML = "Loaded from the <code>GITHUB_TOKEN</code> environment variable. Unset it in <code>.env</code> to remove it.";
+      } else {
+        hint.innerHTML = 'Only needed for <strong>Add Gunicorn PR</strong>. Create a classic PAT with <code>repo</code> scope at <a href="https://github.com/settings/tokens/new?scopes=repo&description=Deployr" target="_blank" rel="noopener">GitHub Tokens</a>.';
+      }
+    }
+  }
+
   async function loadBackendConfig() {
     if (!state.apiOnline) return;
     try {
@@ -102,10 +141,8 @@
       $("#cfgUsername").value = cfg.username || "";
       $("#cfgSshKey").value = cfg.ssh_key || "";
       $("#cfgBastion").value = cfg.bastion_host || "login.toolforge.org";
-      $("#cfgGithubToken").value = "";
-      $("#cfgGithubToken").placeholder = cfg.has_github_token
-        ? `Saved (${cfg.github_token_masked || "••••"}) — paste to replace`
-        : "ghp_... (paste to set)";
+      renderSshKeyState(cfg);
+      renderGithubTokenState(cfg);
       state.activeTool = cfg.tool_name || null;
       updateSetupBanner(cfg);
       renderTools();
@@ -492,9 +529,9 @@
           toast("error", "Invalid configuration", res.message || "Could not save settings.");
           return;
         }
-        if (res.config?.has_github_token) {
-          $("#cfgGithubToken").value = "";
-          $("#cfgGithubToken").placeholder = `Saved (${res.config.github_token_masked || "••••"}) — paste to replace`;
+        if (res.config) {
+          renderSshKeyState(res.config);
+          renderGithubTokenState(res.config);
         }
         updateSetupBanner(res.config || payload);
         toast("ok", "Settings saved", "Connection details stored locally.");
@@ -675,6 +712,7 @@
         $("#cfgSshKey").value = data.ssh_key;
         $("#cfgPubKey").value = data.public_key;
         $("#pubKeyBox").hidden = false;
+        if (data.config) renderSshKeyState(data.config);
         updateSetupBanner(data.config || { username: $("#cfgUsername").value.trim(), ssh_key: data.ssh_key });
         toast(
           "ok",
@@ -881,8 +919,107 @@
       renderTools();
     }));
 
+    // Remove SSH key dialog
+    const syncSshRemoveControls = () => {
+      const mode = ($('input[name="sshRemoveMode"]:checked') || {}).value || "unlink";
+      const isDelete = mode === "delete";
+      const needsExternalAck = isDelete && !state.sshKeyIsDeployr;
+      $("#sshExternalWarn").hidden = !needsExternalAck;
+      $("#sshWikitechNote").hidden = !isDelete;
+      const confirmBtn = $("#sshRemoveConfirm");
+      confirmBtn.disabled = needsExternalAck && !$("#sshExternalAck").checked;
+      confirmBtn.textContent = isDelete ? "Unlink & delete files" : "Unlink key";
+      confirmBtn.className = isDelete ? "btn btn--destructive" : "btn btn--primary";
+    };
+    const openSshRemove = () => {
+      const keyPath = $("#cfgSshKey").value.trim();
+      $("#sshRemovePath").textContent = keyPath;
+      $("#sshDeletePrivPath").textContent = keyPath;
+      $("#sshDeletePubPath").textContent = `${keyPath}.pub`;
+      const unlinkRadio = $('input[name="sshRemoveMode"][value="unlink"]');
+      if (unlinkRadio) unlinkRadio.checked = true;
+      $("#sshExternalAck").checked = false;
+      syncSshRemoveControls();
+      $("#sshRemoveOverlay").hidden = false;
+      $("#sshRemoveModal").hidden = false;
+    };
+    const closeSshRemove = () => {
+      $("#sshRemoveOverlay").hidden = true;
+      $("#sshRemoveModal").hidden = true;
+    };
+
+    $("#removeSshKeyBtn").addEventListener("click", openSshRemove);
+    $("#sshRemoveClose").addEventListener("click", closeSshRemove);
+    $("#sshRemoveCancel").addEventListener("click", closeSshRemove);
+    $("#sshRemoveOverlay").addEventListener("click", closeSshRemove);
+    $$('input[name="sshRemoveMode"]').forEach((r) => r.addEventListener("change", syncSshRemoveControls));
+    $("#sshExternalAck").addEventListener("change", syncSshRemoveControls);
+    $("#sshRemoveConfirm").addEventListener("click", async () => {
+      const mode = ($('input[name="sshRemoveMode"]:checked') || {}).value || "unlink";
+      const deleteFiles = mode === "delete";
+      const confirmExternal = $("#sshExternalAck").checked;
+      const btn = $("#sshRemoveConfirm");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/config/ssh-key", {
+          method: "DELETE",
+          body: { delete_files: deleteFiles, confirm_external_delete: confirmExternal },
+        });
+        if (!res.success) {
+          toast("error", "Remove failed", res.message || "Could not remove SSH key.");
+          return;
+        }
+        $("#cfgSshKey").value = res.config?.ssh_key || "";
+        $("#pubKeyBox").hidden = true;
+        $("#cfgPubKey").value = "";
+        if (res.config) {
+          renderSshKeyState(res.config);
+          updateSetupBanner(res.config);
+        }
+        closeSshRemove();
+        toast(res.warning ? "warn" : "ok", deleteFiles ? "SSH key deleted" : "SSH key unlinked", res.warning || res.message);
+      } catch (e) {
+        toast("error", "Remove failed", e.message);
+      } finally {
+        syncSshRemoveControls();
+      }
+    });
+
+    // Remove GitHub token dialog
+    const openTokenRemove = () => {
+      $("#tokenRemoveOverlay").hidden = false;
+      $("#tokenRemoveModal").hidden = false;
+    };
+    const closeTokenRemove = () => {
+      $("#tokenRemoveOverlay").hidden = true;
+      $("#tokenRemoveModal").hidden = true;
+    };
+
+    $("#removeTokenBtn").addEventListener("click", openTokenRemove);
+    $("#tokenRemoveClose").addEventListener("click", closeTokenRemove);
+    $("#tokenRemoveCancel").addEventListener("click", closeTokenRemove);
+    $("#tokenRemoveOverlay").addEventListener("click", closeTokenRemove);
+    $("#tokenRemoveConfirm").addEventListener("click", async () => {
+      const btn = $("#tokenRemoveConfirm");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/config/github-token", { method: "DELETE" });
+        if (!res.success) {
+          toast("error", "Remove failed", res.message || "Could not remove GitHub token.");
+          return;
+        }
+        if (res.config) renderGithubTokenState(res.config);
+        closeTokenRemove();
+        toast(res.warning ? "warn" : "ok", "GitHub token removed", res.warning || res.message);
+      } catch (e) {
+        toast("error", "Remove failed", e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { closeDrawer(); closeSettings(); closeAdd(); }
+      if (e.key === "Escape") { closeSshRemove(); closeTokenRemove(); closeDrawer(); closeSettings(); closeAdd(); }
     });
   }
 

@@ -1144,6 +1144,10 @@ button {
 }
 
 /* ───────── Utilities ───────── */
+[hidden] {
+  display: none !important;
+}
+
 .u-push-right {
   margin-right: auto;
 }
