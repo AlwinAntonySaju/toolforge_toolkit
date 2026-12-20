@@ -131,7 +131,7 @@ def derive_from_url(url):
     name = re.sub(r"[-_]+", " ", repo).strip().title() if repo else "New Payload"
     full = f"{owner}/{repo}" if owner else (repo or u)
     return {
-        "id": slug, "name": name, "tool": slug, "repo": full, "git_url": u,
+        "id": slug, "name": name, "tool": "", "repo": full, "git_url": u,
         "branch": "main", "entry_file": "app.py", "app_var_name": "app",
         "python_version": "python3.11", "runtime": "python", "component_type": "continuous",
         "start_command": "", "port": 8000, "schedule": "",
