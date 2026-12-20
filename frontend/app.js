@@ -403,7 +403,7 @@
 
   function fillConfigForm(tool) {
     const f = $("#configForm");
-    f.tool.value = tool.tool || "";
+    f.tool.value = "";
     f.git_url.value = tool.git_url || "";
     f.runtime.value = tool.runtime || "python";
     f.entry_file.value = tool.entry_file || "";
@@ -530,6 +530,7 @@
   // ── Add payload (paste repo → inspect → save) ──────────
   function openAdd() {
     $("#addUrl").value = "";
+    $("#addTool").value = "";
     $("#addDetails").hidden = true;
     $("#addSave").disabled = true;
     state.addDraft = null;
@@ -553,7 +554,7 @@
       const runtime = t.runtime || "python";
       const isPython = runtime === "python";
       $("#addName").value = t.name || "";
-      $("#addTool").value = t.tool || "";
+      $("#addTool").value = "";
       $("#addBranch").value = t.branch || "main";
       $("#addRuntime").value = runtime;
       $("#addPy").value = isPython ? (t.python_version || "python3.11") : (t.python_version || "");
@@ -577,6 +578,7 @@
   async function saveNewTool() {
     if (!state.addDraft) { toast("warn", "Inspect first", "Paste a URL and inspect it."); return; }
     const tool = $("#addTool").value.trim();
+    if (!tool) { toast("warn", "Tool account required", "Enter a Tool account before adding."); $("#addTool").focus(); return; }
     const runtime = $("#addRuntime").value || "python";
     const isPython = runtime === "python";
     const payload = {
@@ -826,6 +828,11 @@
       const t = currentTool(); if (!t) return;
       const f = e.target;
       t.tool = f.tool.value.trim();
+      if (!t.tool) {
+        toast("warn", "Tool account required", "Enter a Tool account before saving.");
+        f.tool.focus();
+        return;
+      }
       t.git_url = f.git_url.value.trim();
       t.runtime = f.runtime.value;
       const isPython = t.runtime === "python";
